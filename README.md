@@ -33,7 +33,8 @@ mape-k-smart-irrigation/
 ├── docs/
 │   ├── dashboard_execucao.png     # Captura de tela do ciclo MAPE-K e APIs em execução
 │   └── mvp_bancada/               # Registros fotográficos da montagem física (Mini MVP)
-│   └── diagramas/               # Diagramas da arquitetura proposta
+│   └── diagramas/                 # Diagramas da arquitetura proposta
+│   └── arquivos/                  # Arquivos de relatórios de apresentação e documentação conjectural
 ├── LICENSE                        # Licença de uso aberto
 └── README.md                      # Documentação técnica e guia de replicabilidade
 ```

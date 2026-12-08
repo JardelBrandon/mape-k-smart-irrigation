@@ -33,6 +33,7 @@ mape-k-smart-irrigation/
 ├── docs/
 │   ├── dashboard_execucao.png     # Captura de tela do ciclo MAPE-K e APIs em execução
 │   └── mvp_bancada/               # Registros fotográficos da montagem física (Mini MVP)
+│   └── diagramas/               # Diagramas da arquitetura proposta
 ├── LICENSE                        # Licença de uso aberto
 └── README.md                      # Documentação técnica e guia de replicabilidade
 ```
@@ -90,8 +91,8 @@ Caso utilize este repositório, firmware ou protocolo experimental em sua pesqui
   year         = 2026,
   publisher    = {Zenodo},
   version      = {v1.0.0},
-  doi          = {10.5281/zenodo.XXXXXXX},
-  url          = {https://doi.org/10.5281/zenodo.XXXXXXX}
+  doi          = {10.5281/zenodo.24961455},
+  url          = {https://doi.org/10.5281/zenodo.24961455}
 }
 ```
 

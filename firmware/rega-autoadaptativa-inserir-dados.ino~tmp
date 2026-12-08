@@ -1,0 +1,546 @@
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <PubSubClient.h>
+#include <DHT.h>
+
+// 1. Configurações Wi-Fi (2.4 GHz)
+const char* ssid = "PROXXIMA-REGIS-2";
+const char* password = "regis251";
+
+// 2. Broker MQTT
+const char* mqtt_server = "broker.emqx.io";
+const int mqtt_port = 1883;
+
+// 3. APIs Externas
+// Open-Meteo (não exige API Key — coordenadas de Belo Jardim, PE)
+const float LATITUDE_LOCAL  = -8.333;
+const float LONGITUDE_LOCAL = -36.422;
+
+// Trefle API (cole aqui seu token válido do painel trefle.io)
+const char* TREFLE_TOKEN = "usr-gd9sfE7Esfei-pEwEbTnsEOaPXl0qiRtoqwci9VhpBM";
+const char* CULTURA_SLUG = "lactuca-sativa";
+
+// Tópicos de sensores
+const char* topico_umidade = "brandon/sensor/umidade";
+const char* topico_bruto   = "brandon/sensor/bruto";
+const char* topico_temp_ar = "brandon/sensor/temp_ar";
+const char* topico_umid_ar = "brandon/sensor/umid_ar";
+
+// Tópicos de atuador
+const char* topico_cmd_bomba    = "brandon/atuador/bomba";
+const char* topico_estado_bomba = "brandon/atuador/bomba/estado";
+const char* topico_cmd_modo     = "brandon/atuador/modo";
+const char* topico_estado_modo  = "brandon/atuador/modo/estado";
+
+// Tópicos de clima externo e cultura (Knowledge Base)
+const char* topico_clima_temp   = "brandon/externo/clima_temp";
+const char* topico_clima_umid   = "brandon/externo/clima_umid";
+const char* topico_clima_fonte  = "brandon/externo/clima_fonte";
+const char* topico_cultura_nome = "brandon/cultura/nome";
+const char* topico_cultura_alvo = "brandon/cultura/alvo_umidade";
+const char* topico_cultura_src  = "brandon/cultura/fonte";
+const char* topico_cmd_cultura  = "brandon/cultura/selecionar";
+
+// Tópicos MAPE-K
+const char* topico_mapek_fase   = "brandon/mapek/fase";
+const char* topico_mapek_plano  = "brandon/mapek/plano";
+const char* topico_mapek_limiar = "brandon/mapek/limiar_ligar";
+
+// 4. Pinos (GPIO 34 = solo, GPIO 17 = DHT22, GPIO 25 = relé)
+const int pinoSolo  = 34;
+const int pinoDHT22 = 17;
+const int pinoRele  = 25;
+#define TIPO_DHT DHT22
+
+const bool RELE_ATIVO_EM_BAIXO = true;
+
+// Calibração do sensor de solo
+const int VALOR_SECO  = 4095;
+const int VALOR_UMIDO = 2888;
+
+// Parâmetros temporais de segurança
+const unsigned long TEMPO_MAX_REGA_MS = 60000;
+const unsigned long COOLDOWN_REGA_MS  = 10000;
+const unsigned long INTERVALO_API_MS  = 600000;
+
+// --- KNOWLEDGE BASE (K) ---
+struct KnowledgeBase {
+  int umidadeSoloPct = 0;
+  int leituraBrutaADC = 0;
+  float tempArLocal = NAN;
+  float umidArLocal = NAN;
+
+  float climaTempExt = NAN;
+  float climaUmidExt = NAN;
+  String climaFonte = "Fallback DHT22";
+
+  String culturaNome = "Alface (Lactuca sativa)";
+  int culturaAlvoUmidade = 45;
+  String culturaFonte = "Fallback local";
+
+  int limiarLigarSolo = 35;
+  int limiarDesligarSolo = 55;
+  bool soloEstaSeco = false;
+  bool umidadeAlvoAtingida = false;
+  bool tempoMaxEstourado = false;
+  bool cooldownAtivo = false;
+};
+
+struct PlanoAcao {
+  String acao = "MANTER_ESTADO";
+  String motivo = "Inicializando";
+  bool deveAlterarRele = false;
+  bool novoEstadoBomba = false;
+};
+
+KnowledgeBase kb;
+PlanoAcao planoAtual;
+String faseMapekAtual = "INIT";
+String culturaSlugEmUso = String(CULTURA_SLUG);
+
+unsigned long ultimaConsultaApiMs = 0;
+bool primeiraConsultaApiFeita = false;
+bool forcarConsultaApiAgora = false;
+
+DHT dht(pinoDHT22, TIPO_DHT);
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+bool bombaLigada = false;
+bool modoAutomatico = false;
+unsigned long inicioBombaMs = 0;
+unsigned long ultimoDesligamentoMs = 0;
+
+void publicarFaseMapek(const char* fase) {
+  faseMapekAtual = String(fase);
+  if (client.connected()) {
+    client.publish(topico_mapek_fase, fase, false);
+  }
+}
+
+void aplicarEstadoRele(bool ligar) {
+  bombaLigada = ligar;
+  if (RELE_ATIVO_EM_BAIXO) {
+    digitalWrite(pinoRele, ligar ? LOW : HIGH);
+  } else {
+    digitalWrite(pinoRele, ligar ? HIGH : LOW);
+  }
+
+  if (ligar) {
+    inicioBombaMs = millis();
+  } else {
+    ultimoDesligamentoMs = millis();
+  }
+
+  if (client.connected()) {
+    client.publish(topico_estado_bomba, bombaLigada ? "ON" : "OFF", true);
+  }
+}
+
+void setModoAutomatico(bool autoMode) {
+  modoAutomatico = autoMode;
+  if (client.connected()) {
+    client.publish(topico_estado_modo, modoAutomatico ? "AUTO" : "MANUAL", true);
+  }
+}
+
+void callbackMQTT(char* topic, byte* payload, unsigned int length) {
+  String msg = "";
+  for (unsigned int i = 0; i < length; i++) {
+    msg += (char)payload[i];
+  }
+  msg.trim();
+
+  String t = String(topic);
+
+  if (t == topico_cmd_bomba) {
+    msg.toUpperCase();
+    if (msg == "ON" || msg == "1" || msg == "LIGAR") {
+      setModoAutomatico(false);
+      aplicarEstadoRele(true);
+    } else if (msg == "OFF" || msg == "0" || msg == "DESLIGAR") {
+      setModoAutomatico(false);
+      aplicarEstadoRele(false);
+    }
+  } else if (t == topico_cmd_modo) {
+    msg.toUpperCase();
+    if (msg == "AUTO" || msg == "AUTOMATIC" || msg == "AUTOMATICO") {
+      setModoAutomatico(true);
+    } else if (msg == "MANUAL") {
+      setModoAutomatico(false);
+    }
+  } else if (t == topico_cmd_cultura) {
+    msg.toLowerCase();
+    if (msg.length() > 0) {
+      culturaSlugEmUso = msg;
+      forcarConsultaApiAgora = true;
+      Serial.println("Comando MQTT: Cultura alterada para " + culturaSlugEmUso);
+    }
+  }
+}
+
+void setup_wifi() {
+  delay(10);
+  Serial.print("Conectando ao Wi-Fi: ");
+  Serial.println(ssid);
+  WiFi.begin(ssid, password);
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.println("\nWi-Fi conectado! IP: " + WiFi.localIP().toString());
+}
+
+void reconnect() {
+  while (!client.connected()) {
+    Serial.print("Conectando ao Broker MQTT...");
+    String clientId = "WeMosD1R32-" + String(random(0xffff), HEX);
+
+    if (client.connect(clientId.c_str())) {
+      Serial.println("Conectado!");
+      client.subscribe(topico_cmd_bomba);
+      client.subscribe(topico_cmd_modo);
+      client.subscribe(topico_cmd_cultura);
+      client.publish(topico_estado_bomba, bombaLigada ? "ON" : "OFF", true);
+      client.publish(topico_estado_modo, modoAutomatico ? "AUTO" : "MANUAL", true);
+    } else {
+      Serial.print("Falhou, rc=");
+      Serial.print(client.state());
+      Serial.println(" tentando novamente em 5s");
+      delay(5000);
+    }
+  }
+}
+
+bool extrairNumeroJSON(const String& json, const String& chave, float& outVal, int startFrom = 0) {
+  String busca = "\"" + chave + "\"";
+  int pos = json.indexOf(busca, startFrom);
+  if (pos < 0) return false;
+  int colon = json.indexOf(":", pos + busca.length());
+  if (colon < 0) return false;
+  int start = colon + 1;
+  while (start < (int)json.length() && (json[start] == ' ' || json[start] == '"')) start++;
+  int end = start;
+  while (end < (int)json.length() && (isDigit(json[end]) || json[end] == '.' || json[end] == '-')) end++;
+  if (end <= start) return false;
+  outVal = json.substring(start, end).toFloat();
+  return true;
+}
+
+bool extrairStringJSON(const String& json, const String& chave, String& outStr) {
+  String busca = "\"" + chave + "\"";
+  int pos = json.indexOf(busca);
+  if (pos < 0) return false;
+  int colon = json.indexOf(":", pos + busca.length());
+  if (colon < 0) return false;
+  int q1 = json.indexOf("\"", colon + 1);
+  if (q1 < 0) return false;
+  int q2 = json.indexOf("\"", q1 + 1);
+  if (q2 <= q1) return false;
+  outStr = json.substring(q1 + 1, q2);
+  return true;
+}
+
+// --- KNOWLEDGE: Open-Meteo (Clima) + Trefle (Cultura) com Fallback ---
+void atualizarKnowledgeBaseAPIs() {
+  bool okClima = false;
+
+  if (WiFi.status() == WL_CONNECTED) {
+    WiFiClientSecure secClient;
+    secClient.setInsecure();
+    HTTPClient http;
+
+    String urlClima = "https://api.open-meteo.com/v1/forecast?latitude=" +
+                      String(LATITUDE_LOCAL, 3) + "&longitude=" +
+                      String(LONGITUDE_LOCAL, 3) +
+                      "&current=temperature_2m,relative_humidity_2m";
+
+  http.setTimeout(10000);
+    if (http.begin(secClient, urlClima)) {
+      int code = http.GET();
+      Serial.printf("Open-Meteo HTTP code: %d\n", code);
+      if (code == HTTP_CODE_OK) {
+        String body = http.getString();
+        Serial.println("Open-Meteo body: " + body);
+
+        int idxCurrent = body.indexOf("\"current\"");
+        if (idxCurrent < 0) idxCurrent = 0;
+
+        float tApi = NAN, hApi = NAN;
+        bool rT = extrairNumeroJSON(body, "temperature_2m", tApi, idxCurrent);
+        bool rH = extrairNumeroJSON(body, "relative_humidity_2m", hApi, idxCurrent);
+
+        if (rT || rH) {
+          if (rT) kb.climaTempExt = tApi;
+          if (rH) kb.climaUmidExt = hApi;
+          kb.climaFonte = "Open-Meteo";
+          okClima = true;
+        }
+      } else {
+        Serial.printf("Open-Meteo erro: %s\n", http.errorToString(code).c_str());
+      }
+      http.end();
+    } else {
+      Serial.println("Open-Meteo: falha em http.begin()");
+    }
+  }
+
+  if (!okClima) {
+    kb.climaTempExt = kb.tempArLocal;
+    kb.climaUmidExt = kb.umidArLocal;
+    kb.climaFonte = "Fallback DHT22";
+  }
+
+  // Perfil de cultura (fallback + Trefle API)
+  String slugStr = culturaSlugEmUso;
+  slugStr.trim();
+  slugStr.toLowerCase();
+
+  if (slugStr.indexOf("lactuca") >= 0) {
+    kb.culturaNome = "Alface (Lactuca sativa)";
+    kb.culturaAlvoUmidade = 45;
+  } else if (slugStr.indexOf("solanum-lycopersicum") >= 0) {
+    kb.culturaNome = "Tomate (Solanum lycopersicum)";
+    kb.culturaAlvoUmidade = 50;
+  } else if (slugStr.indexOf("coriandrum") >= 0) {
+    kb.culturaNome = "Coentro (Coriandrum sativum)";
+    kb.culturaAlvoUmidade = 42;
+  } else if (slugStr.indexOf("ocimum") >= 0) {
+    kb.culturaNome = "Manjericao (Ocimum basilicum)";
+    kb.culturaAlvoUmidade = 40;
+  } else if (slugStr.indexOf("capsicum") >= 0) {
+    kb.culturaNome = "Pimentao (Capsicum annuum)";
+    kb.culturaAlvoUmidade = 48;
+  } else {
+    kb.culturaNome = slugStr;
+    kb.culturaAlvoUmidade = 40;
+  }
+  kb.culturaFonte = "Fallback local";
+
+  if (WiFi.status() == WL_CONNECTED && strlen(TREFLE_TOKEN) > 0 && String(TREFLE_TOKEN) != "SEU_TOKEN_TREFLE_AQUI") {
+    WiFiClientSecure secClient;
+    secClient.setInsecure();
+    HTTPClient http;
+    String urlTrefle = "https://trefle.io/api/v1/species/" + slugStr + "?token=" + String(TREFLE_TOKEN);
+
+    http.setTimeout(8000);
+    if (http.begin(secClient, urlTrefle)) {
+      int code = http.GET();
+      Serial.printf("Trefle HTTP code: %d\n", code);
+      if (code == HTTP_CODE_OK) {
+        String body = http.getString();
+        String nomeComum = "", nomeCient = "";
+        extrairStringJSON(body, "common_name", nomeComum);
+        extrairStringJSON(body, "scientific_name", nomeCient);
+
+        if (nomeComum.length() > 0 && nomeCient.length() > 0) {
+          kb.culturaNome = nomeComum + " (" + nomeCient + ")";
+          kb.culturaFonte = "Trefle API";
+        } else if (nomeCient.length() > 0) {
+          kb.culturaNome = nomeCient;
+          kb.culturaFonte = "Trefle API";
+        } else if (nomeComum.length() > 0) {
+          kb.culturaNome = nomeComum;
+          kb.culturaFonte = "Trefle API";
+        }
+      }
+      http.end();
+    }
+  }
+
+  // Recalcula limiares adaptativos na Knowledge Base
+  int ajusteClimatico = 0;
+  if (!isnan(kb.climaTempExt) && kb.climaTempExt >= 32.0) ajusteClimatico += 5;
+  if (!isnan(kb.climaUmidExt) && kb.climaUmidExt <= 40.0) ajusteClimatico += 3;
+
+  kb.limiarLigarSolo = constrain((kb.culturaAlvoUmidade - 10) + ajusteClimatico, 15, 65);
+  kb.limiarDesligarSolo = constrain(kb.limiarLigarSolo + 20, kb.limiarLigarSolo + 10, 90);
+
+  if (client.connected()) {
+    char bufT[10], bufH[10], bufAlvo[8], bufLimiar[8];
+    if (!isnan(kb.climaTempExt)) {
+      dtostrf(kb.climaTempExt, 1, 1, bufT);
+      client.publish(topico_clima_temp, bufT, true);
+    }
+    if (!isnan(kb.climaUmidExt)) {
+      dtostrf(kb.climaUmidExt, 1, 1, bufH);
+      client.publish(topico_clima_umid, bufH, true);
+    }
+    snprintf(bufAlvo, sizeof(bufAlvo), "%d", kb.culturaAlvoUmidade);
+    snprintf(bufLimiar, sizeof(bufLimiar), "%d", kb.limiarLigarSolo);
+
+    client.publish(topico_clima_fonte, kb.climaFonte.c_str(), true);
+    client.publish(topico_cultura_nome, kb.culturaNome.c_str(), true);
+    client.publish(topico_cultura_alvo, bufAlvo, true);
+    client.publish(topico_cultura_src, kb.culturaFonte.c_str(), true);
+    client.publish(topico_mapek_limiar, bufLimiar, true);
+  }
+}
+
+// --- M: MONITOR ---
+void mapekMonitor() {
+  publicarFaseMapek("MONITOR");
+  kb.leituraBrutaADC = analogRead(pinoSolo);
+  int pct = map(kb.leituraBrutaADC, VALOR_SECO, VALOR_UMIDO, 0, 100);
+  kb.umidadeSoloPct = constrain(pct, 0, 100);
+
+  kb.tempArLocal = dht.readTemperature();
+  kb.umidArLocal = dht.readHumidity();
+
+  unsigned long agora = millis();
+  if (!primeiraConsultaApiFeita || forcarConsultaApiAgora || (agora - ultimaConsultaApiMs >= INTERVALO_API_MS)) {
+    primeiraConsultaApiFeita = true;
+    forcarConsultaApiAgora = false;
+    ultimaConsultaApiMs = agora;
+    publicarFaseMapek("KNOWLEDGE");
+    atualizarKnowledgeBaseAPIs();
+  }
+}
+
+// --- A: ANALYZE ---
+void mapekAnalyze() {
+  publicarFaseMapek("ANALYZE");
+  unsigned long agora = millis();
+
+  kb.tempoMaxEstourado = bombaLigada && (agora - inicioBombaMs >= TEMPO_MAX_REGA_MS);
+  kb.cooldownAtivo = (!bombaLigada && ultimoDesligamentoMs > 0 && (agora - ultimoDesligamentoMs < COOLDOWN_REGA_MS));
+  kb.soloEstaSeco = (kb.umidadeSoloPct < kb.limiarLigarSolo);
+  kb.umidadeAlvoAtingida = (kb.umidadeSoloPct >= kb.limiarDesligarSolo);
+}
+
+// --- P: PLAN ---
+void mapekPlan() {
+  publicarFaseMapek("PLAN");
+  planoAtual.deveAlterarRele = false;
+  planoAtual.novoEstadoBomba = bombaLigada;
+
+  if (kb.tempoMaxEstourado) {
+    planoAtual.acao = "DESLIGAR_BOMBA";
+    planoAtual.motivo = "Tempo maximo de ciclo atingido";
+    planoAtual.deveAlterarRele = true;
+    planoAtual.novoEstadoBomba = false;
+    return;
+  }
+
+  if (!modoAutomatico) {
+    planoAtual.acao = "MANTER_ESTADO";
+    planoAtual.motivo = "Modo MANUAL ativo";
+    if (client.connected()) client.publish(topico_mapek_plano, planoAtual.acao.c_str(), false);
+    return;
+  }
+
+  if (!bombaLigada) {
+    if (kb.cooldownAtivo) {
+      planoAtual.acao = "AGUARDAR_COOLDOWN";
+      planoAtual.motivo = "Aguardando pausa entre regas";
+    } else if (kb.soloEstaSeco) {
+      planoAtual.acao = "LIGAR_BOMBA";
+      planoAtual.motivo = "Umidade abaixo do limiar adaptativo da KB";
+      planoAtual.deveAlterarRele = true;
+      planoAtual.novoEstadoBomba = true;
+    } else {
+      planoAtual.acao = "MANTER_ESTADO";
+      planoAtual.motivo = "Solo dentro da faixa aceitavel";
+    }
+  } else {
+    if (kb.umidadeAlvoAtingida) {
+      planoAtual.acao = "DESLIGAR_BOMBA";
+      planoAtual.motivo = "Umidade alvo de recuperacao atingida";
+      planoAtual.deveAlterarRele = true;
+      planoAtual.novoEstadoBomba = false;
+    } else {
+      planoAtual.acao = "MANTER_ESTADO";
+      planoAtual.motivo = "Irrigando ate atingir limiar de desligamento";
+    }
+  }
+
+  if (client.connected()) {
+    client.publish(topico_mapek_plano, planoAtual.acao.c_str(), false);
+  }
+}
+
+// --- E: EXECUTE ---
+void mapekExecute() {
+  publicarFaseMapek("EXECUTE");
+  if (planoAtual.deveAlterarRele) {
+    aplicarEstadoRele(planoAtual.novoEstadoBomba);
+    Serial.printf("MAPE-K EXECUTE -> %s (%s)\n", planoAtual.acao.c_str(), planoAtual.motivo.c_str());
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(pinoRele, OUTPUT);
+  aplicarEstadoRele(false);
+
+  dht.begin();
+  setup_wifi();
+  client.setServer(mqtt_server, mqtt_port);
+  client.setCallback(callbackMQTT);
+}
+
+void loop() {
+  if (!client.connected()) {
+    reconnect();
+  }
+  client.loop();
+
+  mapekMonitor();
+  mapekAnalyze();
+  mapekPlan();
+  mapekExecute();
+
+  char msgSolo[8], msgBruto[8];
+  dtostrf(kb.umidadeSoloPct, 1, 0, msgSolo);
+  dtostrf(kb.leituraBrutaADC, 1, 0, msgBruto);
+
+  client.publish(topico_umidade, msgSolo);
+  client.publish(topico_bruto, msgBruto);
+
+  Serial.print("Solo: ");
+  Serial.print(msgSolo);
+  Serial.print("% (Bruto: ");
+  Serial.print(msgBruto);
+  Serial.print(")");
+
+  if (!isnan(kb.tempArLocal) && !isnan(kb.umidArLocal)) {
+    char msgTemp[8], msgUmidAr[8];
+    dtostrf(kb.tempArLocal, 1, 1, msgTemp);
+    dtostrf(kb.umidArLocal, 1, 1, msgUmidAr);
+
+    client.publish(topico_temp_ar, msgTemp);
+    client.publish(topico_umid_ar, msgUmidAr);
+
+    Serial.print(" | Ar: ");
+    Serial.print(msgTemp);
+    Serial.print(" C, ");
+    Serial.print(msgUmidAr);
+    Serial.print("%");
+  }
+
+  Serial.print(" | Clima(");
+  Serial.print(kb.climaFonte);
+  Serial.print("): ");
+  if (!isnan(kb.climaTempExt)) Serial.print(kb.climaTempExt, 1);
+  else Serial.print("--");
+  Serial.print(" C, ");
+  if (!isnan(kb.climaUmidExt)) Serial.print(kb.climaUmidExt, 1);
+  else Serial.print("--");
+  Serial.print("% | Cultura(");
+  Serial.print(kb.culturaFonte);
+  Serial.print("): ");
+  Serial.print(kb.culturaNome);
+  Serial.print(" [Limiar ");
+  Serial.print(kb.limiarLigarSolo);
+  Serial.print("%] | Plano: ");
+  Serial.print(planoAtual.acao);
+  Serial.print(" | Bomba: ");
+  Serial.print(bombaLigada ? "ON" : "OFF");
+  Serial.print(" (");
+  Serial.print(modoAutomatico ? "AUTO" : "MANUAL");
+  Serial.println(")");
+
+  delay(2000);
+}

@@ -1,0 +1,1316 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rega Autoadaptativa — Dashboard MAPE-K &amp; MQTT</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #131c31;
+      --card-inner: #0b1324;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --border: rgba(148, 163, 184, 0.14);
+      --soil: #38bdf8;
+      --temp: #fb923c;
+      --air: #22c55e;
+      --mapek: #a78bfa;
+      --danger: #ef4444;
+      --ok: #22c55e;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    body {
+      background: radial-gradient(circle at top, #16223d 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 24px 20px 44px;
+    }
+
+    .page {
+      width: 100%;
+      max-width: 1160px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .project-hero {
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.14), rgba(19, 28, 49, 0.96));
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: 22px;
+      padding: 24px 28px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+    }
+
+    .project-kicker {
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 1.2px;
+      color: var(--soil);
+      margin-bottom: 6px;
+    }
+
+    .project-title {
+      font-size: clamp(1.5rem, 3vw, 2.1rem);
+      font-weight: 800;
+      letter-spacing: -0.5px;
+      line-height: 1.15;
+    }
+
+    .project-subtitle {
+      color: var(--muted);
+      font-size: 0.92rem;
+      margin-top: 6px;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 16px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 700;
+      background: rgba(239, 68, 68, 0.16);
+      color: var(--danger);
+      border: 1px solid rgba(239, 68, 68, 0.35);
+      transition: all 0.25s ease;
+    }
+
+    .status-pill.online {
+      background: rgba(34, 197, 94, 0.16);
+      color: var(--ok);
+      border-color: rgba(34, 197, 94, 0.35);
+    }
+
+    .status-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .sensors-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    @media (max-width: 920px) {
+      .sensors-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .sensor-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      box-shadow: 0 14px 30px rgba(0, 0, 0, 0.28);
+    }
+
+    .sensor-card-header {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .sensor-card-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+    }
+
+    .sensor-topic-tag {
+      font-size: 0.72rem;
+      color: var(--muted);
+      background: var(--card-inner);
+      padding: 4px 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .gauge-box {
+      position: relative;
+      width: 184px;
+      height: 184px;
+      margin: 6px auto 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .gauge-svg {
+      width: 184px;
+      height: 184px;
+      transform: rotate(-90deg);
+    }
+
+    .gauge-svg circle {
+      fill: none;
+      stroke-width: 14;
+      stroke-linecap: round;
+    }
+
+    .gauge-bg {
+      stroke: rgba(255, 255, 255, 0.08);
+    }
+
+    .gauge-fg {
+      stroke-dasharray: 464.96;
+      stroke-dashoffset: 464.96;
+      transition: stroke-dashoffset 0.55s ease, stroke 0.35s ease;
+    }
+
+    .gauge-center {
+      position: absolute;
+      text-align: center;
+      padding: 0 10px;
+    }
+
+    .gauge-val {
+      font-size: 2.1rem;
+      font-weight: 800;
+      line-height: 1.05;
+    }
+
+    .gauge-state {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 6px;
+      font-weight: 500;
+    }
+
+    .sensor-meta {
+      width: 100%;
+      margin-top: 4px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .mapek-card {
+      background: linear-gradient(135deg, rgba(167, 139, 250, 0.1), rgba(19, 28, 49, 0.96));
+      border: 1px solid rgba(167, 139, 250, 0.28);
+      border-radius: 20px;
+      padding: 22px 24px;
+      box-shadow: 0 14px 30px rgba(0, 0, 0, 0.28);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .mapek-stages {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    @media (max-width: 900px) {
+      .mapek-stages {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    .stage-box {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      transition: border-color 0.25s ease, background 0.25s ease, transform 0.2s ease;
+    }
+
+    .stage-box.active {
+      border-color: var(--mapek);
+      background: rgba(167, 139, 250, 0.16);
+      transform: translateY(-2px);
+    }
+
+    .stage-letter {
+      font-size: 0.72rem;
+      font-weight: 800;
+      letter-spacing: 0.8px;
+      text-transform: uppercase;
+      color: var(--mapek);
+    }
+
+    .stage-name {
+      font-size: 0.96rem;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+
+    .stage-desc {
+      font-size: 0.76rem;
+      color: var(--muted);
+      margin-top: 4px;
+      line-height: 1.3;
+    }
+
+    .mapek-summary {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    @media (max-width: 820px) {
+      .mapek-summary {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .mapek-kpi {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+
+    .mapek-kpi-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .mapek-kpi-val {
+      font-size: 1rem;
+      font-weight: 700;
+      margin-top: 4px;
+      color: #ddd6fe;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .pump-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 20px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      box-shadow: 0 14px 30px rgba(0, 0, 0, 0.28);
+    }
+
+    .pump-info-title {
+      font-size: 1.06rem;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .pump-badge {
+      font-size: 0.74rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 700;
+      background: rgba(148, 163, 184, 0.14);
+      color: var(--muted);
+      border: 1px solid var(--border);
+    }
+
+    .pump-badge.on {
+      background: rgba(56, 189, 248, 0.18);
+      color: var(--soil);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+
+    .pump-sub {
+      font-size: 0.84rem;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .pump-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .btn {
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 16px;
+      font-size: 0.86rem;
+      font-weight: 700;
+      cursor: pointer;
+      color: var(--text);
+      background: var(--card-inner);
+      transition: transform 0.1s ease, opacity 0.2s ease, background 0.2s ease;
+    }
+
+    .btn:hover {
+      opacity: 0.92;
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn-on {
+      background: rgba(34, 197, 94, 0.18);
+      border-color: rgba(34, 197, 94, 0.45);
+      color: #86efac;
+    }
+
+    .btn-off {
+      background: rgba(239, 68, 68, 0.18);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
+    }
+
+    .btn-mode.active {
+      background: rgba(56, 189, 248, 0.2);
+      border-color: rgba(56, 189, 248, 0.5);
+      color: #7dd3fc;
+    }
+
+    .api-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 18px;
+    }
+
+    @media (max-width: 820px) {
+      .api-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .api-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 20px 24px;
+      box-shadow: 0 14px 30px rgba(0, 0, 0, 0.28);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .culture-picker {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+
+    .culture-picker label {
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    select.culture-select {
+      flex: 1;
+      min-width: 210px;
+      background: var(--card);
+      color: var(--text);
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 0.86rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .api-metrics {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .api-metric-box {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+
+    .api-metric-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .api-metric-val {
+      font-size: 1.08rem;
+      font-weight: 700;
+      margin-top: 4px;
+      color: var(--text);
+    }
+
+    .api-source-line {
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .bottom-grid {
+      display: grid;
+      grid-template-columns: 1.65fr 1fr;
+      gap: 18px;
+    }
+
+    @media (max-width: 980px) {
+      .bottom-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .panel-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 22px 24px;
+      box-shadow: 0 14px 30px rgba(0, 0, 0, 0.28);
+    }
+
+    .panel-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .panel-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .legend-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+    }
+
+    .chart-wrap {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px;
+    }
+
+    canvas#historyChart {
+      width: 100%;
+      height: 270px;
+      display: block;
+    }
+
+    .info-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .info-row {
+      background: var(--card-inner);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 11px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .info-label {
+      font-size: 0.72rem;
+      text-transform: uppercase;
+      letter-spacing: 0.6px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+
+    .info-value {
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text);
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .info-value.sans {
+      font-family: inherit;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <header class="project-hero">
+      <div>
+        <div class="project-kicker">Arquitetura Autoadaptativa MAPE-K • Sistemas Distribuídos &amp; IoT</div>
+        <h1 class="project-title">Rega Autoadaptativa</h1>
+        <p class="project-subtitle">Monitoramento de solo, clima (DHT22 + OpenWeatherMap), cultura (Trefle) e controle de bomba via MQTT (WeMos D1 R32)</p>
+      </div>
+      <div id="statusPill" class="status-pill">
+        <span class="status-dot"></span>
+        <span id="statusText">Conectando...</span>
+      </div>
+    </header>
+
+    <section class="sensors-grid" aria-label="Sensores">
+      <article class="sensor-card">
+        <div class="sensor-card-header">
+          <h2 class="sensor-card-title">Umidade do Solo</h2>
+          <span class="sensor-topic-tag">.../umidade</span>
+        </div>
+        <div class="gauge-box">
+          <svg class="gauge-svg" viewBox="0 0 170 170">
+            <circle class="gauge-bg" cx="85" cy="85" r="74"></circle>
+            <circle id="ringSolo" class="gauge-fg" cx="85" cy="85" r="74"></circle>
+          </svg>
+          <div class="gauge-center">
+            <div id="valSolo" class="gauge-val">--%</div>
+            <div id="stateSolo" class="gauge-state">Aguardando</div>
+          </div>
+        </div>
+        <div class="sensor-meta">
+          <span>Faixa: 0 – 100 %</span>
+          <span>Pino: GPIO 34</span>
+        </div>
+      </article>
+
+      <article class="sensor-card">
+        <div class="sensor-card-header">
+          <h2 class="sensor-card-title">Temperatura do Ar</h2>
+          <span class="sensor-topic-tag">.../temp_ar</span>
+        </div>
+        <div class="gauge-box">
+          <svg class="gauge-svg" viewBox="0 0 170 170">
+            <circle class="gauge-bg" cx="85" cy="85" r="74"></circle>
+            <circle id="ringTemp" class="gauge-fg" cx="85" cy="85" r="74"></circle>
+          </svg>
+          <div class="gauge-center">
+            <div id="valTemp" class="gauge-val">--.- °C</div>
+            <div id="stateTemp" class="gauge-state">DHT22</div>
+          </div>
+        </div>
+        <div class="sensor-meta">
+          <span>Escala: 0 – 50 °C</span>
+          <span>Pino: GPIO 17</span>
+        </div>
+      </article>
+
+      <article class="sensor-card">
+        <div class="sensor-card-header">
+          <h2 class="sensor-card-title">Umidade do Ar</h2>
+          <span class="sensor-topic-tag">.../umid_ar</span>
+        </div>
+        <div class="gauge-box">
+          <svg class="gauge-svg" viewBox="0 0 170 170">
+            <circle class="gauge-bg" cx="85" cy="85" r="74"></circle>
+            <circle id="ringAir" class="gauge-fg" cx="85" cy="85" r="74"></circle>
+          </svg>
+          <div class="gauge-center">
+            <div id="valAir" class="gauge-val">--.- %</div>
+            <div id="stateAir" class="gauge-state">DHT22</div>
+          </div>
+        </div>
+        <div class="sensor-meta">
+          <span>Faixa: 0 – 100 %</span>
+          <span>Pino: GPIO 17</span>
+        </div>
+      </article>
+    </section>
+
+    <section class="mapek-card" aria-label="Loop Autoadaptativo MAPE-K">
+      <div class="panel-header" style="margin-bottom: 0;">
+        <h2 class="panel-title">Ciclo Autoadaptativo MAPE-K</h2>
+        <span class="sensor-topic-tag">brandon/mapek/#</span>
+      </div>
+
+      <div class="mapek-stages">
+        <div id="stage-MONITOR" class="stage-box">
+          <div class="stage-letter">M • Monitor</div>
+          <div class="stage-name">Coleta</div>
+          <div class="stage-desc">Solo (GPIO 34) e DHT22 (GPIO 17)</div>
+        </div>
+        <div id="stage-ANALYZE" class="stage-box">
+          <div class="stage-letter">A • Analyze</div>
+          <div class="stage-name">Análise</div>
+          <div class="stage-desc">Compara solo com limiar adaptativo</div>
+        </div>
+        <div id="stage-PLAN" class="stage-box">
+          <div class="stage-letter">P • Plan</div>
+          <div class="stage-name">Planejamento</div>
+          <div class="stage-desc">Define ação e respeita cooldown</div>
+        </div>
+        <div id="stage-EXECUTE" class="stage-box">
+          <div class="stage-letter">E • Execute</div>
+          <div class="stage-name">Execução</div>
+          <div class="stage-desc">Comuta relé da bomba (GPIO 25)</div>
+        </div>
+        <div id="stage-KNOWLEDGE" class="stage-box">
+          <div class="stage-letter">K • Knowledge</div>
+          <div class="stage-name">Base de Conhecimento</div>
+          <div class="stage-desc">Clima (OWM) + Cultura (Trefle)</div>
+        </div>
+      </div>
+
+      <div class="mapek-summary">
+        <div class="mapek-kpi">
+          <div class="mapek-kpi-label">Última Fase Reportada</div>
+          <div id="mapekFaseVal" class="mapek-kpi-val">AGUARDANDO</div>
+        </div>
+        <div class="mapek-kpi">
+          <div class="mapek-kpi-label">Plano de Ação (Plan)</div>
+          <div id="mapekPlanoVal" class="mapek-kpi-val">MANTER_ESTADO</div>
+        </div>
+        <div class="mapek-kpi">
+          <div class="mapek-kpi-label">Limiar Adaptativo de Rega (KB)</div>
+          <div id="mapekLimiarVal" class="mapek-kpi-val">35 % (Desliga em 55 %)</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="pump-card" aria-label="Controle da Mini Bomba Submersível">
+      <div>
+        <div class="pump-info-title">
+          <span>Relé — Mini Bomba Submersível (GPIO 25)</span>
+          <span id="pumpBadge" class="pump-badge">DESLIGADA</span>
+        </div>
+        <p id="pumpDetail" class="pump-sub">Modo: MANUAL • Tópico comando: brandon/atuador/bomba</p>
+      </div>
+      <div class="pump-actions">
+        <button id="btnLigar" class="btn btn-on" type="button" onclick="enviarComandoBomba('ON')">Ligar Bomba</button>
+        <button id="btnDesligar" class="btn btn-off" type="button" onclick="enviarComandoBomba('OFF')">Desligar Bomba</button>
+        <button id="btnModo" class="btn btn-mode" type="button" onclick="alternarModo()">Modo: MANUAL</button>
+      </div>
+    </section>
+
+    <section class="api-grid" aria-label="Knowledge Base: Clima e Cultura">
+      <article class="api-card">
+        <div class="panel-header" style="margin-bottom: 0;">
+          <h2 class="panel-title">Knowledge Base • Clima Externo</h2>
+          <span class="sensor-topic-tag">brandon/externo/#</span>
+        </div>
+        <div class="api-metrics">
+          <div class="api-metric-box">
+            <div class="api-metric-label">Temp. Externa</div>
+            <div id="apiClimaTemp" class="api-metric-val">--.- °C</div>
+          </div>
+          <div class="api-metric-box">
+            <div class="api-metric-label">Umid. Externa</div>
+            <div id="apiClimaUmid" class="api-metric-val">--.- %</div>
+          </div>
+        </div>
+        <div id="apiClimaFonte" class="api-source-line">Fonte: Aguardando publicação do ESP32...</div>
+      </article>
+
+      <article class="api-card">
+        <div class="panel-header" style="margin-bottom: 0;">
+          <h2 class="panel-title">Knowledge Base • Cultura (Trefle)</h2>
+          <span class="sensor-topic-tag">brandon/cultura/#</span>
+        </div>
+
+        <div class="culture-picker">
+          <label for="culturaSelect">Comutar Cultura:</label>
+          <select id="culturaSelect" class="culture-select" onchange="comutarCulturaTrefle(this.value)">
+            <option value="lactuca-sativa" data-alvo="45" data-nome="Alface (Lactuca sativa)">Alface — lactuca-sativa</option>
+            <option value="solanum-lycopersicum" data-alvo="50" data-nome="Tomate (Solanum lycopersicum)">Tomate — solanum-lycopersicum</option>
+            <option value="coriandrum-sativum" data-alvo="42" data-nome="Coentro (Coriandrum sativum)">Coentro — coriandrum-sativum</option>
+            <option value="ocimum-basilicum" data-alvo="40" data-nome="Manjericão (Ocimum basilicum)">Manjericão — ocimum-basilicum</option>
+            <option value="capsicum-annuum" data-alvo="48" data-nome="Pimentão (Capsicum annuum)">Pimentão — capsicum-annuum</option>
+          </select>
+        </div>
+
+        <div class="api-metrics">
+          <div class="api-metric-box">
+            <div class="api-metric-label">Espécie / Cultura</div>
+            <div id="apiCulturaNome" class="api-metric-val">Alface (Lactuca sativa)</div>
+          </div>
+          <div class="api-metric-box">
+            <div class="api-metric-label">Alvo de Umidade</div>
+            <div id="apiCulturaAlvo" class="api-metric-val">45 %</div>
+          </div>
+        </div>
+        <div id="apiCulturaFonte" class="api-source-line">Fonte: Fallback local (aguardando MQTT)</div>
+      </article>
+    </section>
+
+    <section class="bottom-grid">
+      <div class="panel-card">
+        <div class="panel-header">
+          <h2 class="panel-title">Evolução Temporal (Escala 0–100)</h2>
+          <div class="legend">
+            <span class="legend-item">
+              <span class="legend-swatch" style="background: var(--soil);"></span>
+              Solo (%)
+            </span>
+            <span class="legend-item">
+              <span class="legend-swatch" style="background: var(--temp);"></span>
+              Temp. Ar (°C)
+            </span>
+            <span class="legend-item">
+              <span class="legend-swatch" style="background: var(--air);"></span>
+              Umid. Ar (%)
+            </span>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="historyChart"></canvas>
+        </div>
+      </div>
+
+      <aside class="panel-card" aria-label="Informações Gerais">
+        <div class="panel-header">
+          <h2 class="panel-title">Informações Gerais</h2>
+        </div>
+        <div class="info-list">
+          <div class="info-row">
+            <span class="info-label">Status de Conexão</span>
+            <span id="infoStatus" class="info-value sans">Conectando...</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">Broker MQTT (WebSocket)</span>
+            <span class="info-value">wss://broker.emqx.io:8084/mqtt</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">Estado da Bomba / Modo</span>
+            <span id="infoBomba" class="info-value">DESLIGADA (MANUAL)</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">Plano &amp; Limiar MAPE-K</span>
+            <span id="infoMapek" class="info-value">MANTER_ESTADO • Limiar 35%</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">Leitura Bruta (Solo ADC)</span>
+            <span id="infoBruto" class="info-value">----</span>
+          </div>
+          <div class="info-row">
+            <span class="info-label">Última Atualização</span>
+            <span id="infoHora" class="info-value">--:--:--</span>
+          </div>
+        </div>
+      </aside>
+    </section>
+  </div>
+
+  <script>
+    const BROKER_WS = "wss://broker.emqx.io:8084/mqtt";
+    const TOPICO_SUB = "brandon/#";
+    const TOPICO_CMD_BOMBA = "brandon/atuador/bomba";
+    const TOPICO_CMD_MODO = "brandon/atuador/modo";
+    const TOPICO_CMD_CULTURA = "brandon/cultura/selecionar";
+
+    const CIRC = 2 * Math.PI * 74;
+    const MAX_POINTS = 40;
+
+    const state = {
+      solo: null,
+      temp: null,
+      air: null,
+      bruto: "----",
+      bombaLigada: false,
+      modo: "MANUAL",
+      climaTemp: null,
+      climaUmid: null,
+      climaFonte: "Fallback local (DHT22)",
+      culturaSlug: "lactuca-sativa",
+      culturaNome: "Alface (Lactuca sativa)",
+      culturaAlvo: "45",
+      culturaFonte: "Fallback local",
+      mapekFase: "AGUARDANDO",
+      mapekPlano: "MANTER_ESTADO",
+      mapekLimiar: 35,
+      history: []
+    };
+
+    let wsSocket = null;
+    let mqttConectado = false;
+
+    const statusPill = document.getElementById("statusPill");
+    const statusText = document.getElementById("statusText");
+    const infoStatus = document.getElementById("infoStatus");
+    const infoBruto = document.getElementById("infoBruto");
+    const infoHora = document.getElementById("infoHora");
+    const infoBomba = document.getElementById("infoBomba");
+    const infoMapek = document.getElementById("infoMapek");
+    const pumpBadge = document.getElementById("pumpBadge");
+    const pumpDetail = document.getElementById("pumpDetail");
+    const btnModo = document.getElementById("btnModo");
+    const culturaSelect = document.getElementById("culturaSelect");
+
+    function getCssVar(name, fallback) {
+      const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      return val || fallback;
+    }
+
+    function setConnectionUI(online, label) {
+      mqttConectado = online;
+      statusPill.classList.toggle("online", online);
+      statusText.textContent = label;
+      infoStatus.textContent = label;
+      infoStatus.style.color = online ? "var(--ok)" : "var(--danger)";
+    }
+
+    function updateMapekUI() {
+      const stages = ["MONITOR", "ANALYZE", "PLAN", "EXECUTE", "KNOWLEDGE"];
+      stages.forEach((st) => {
+        const el = document.getElementById("stage-" + st);
+        if (el) {
+          el.classList.toggle("active", state.mapekFase === st);
+        }
+      });
+
+      const desligaPct = Math.min(90, Number(state.mapekLimiar) + 20);
+      document.getElementById("mapekFaseVal").textContent = state.mapekFase;
+      document.getElementById("mapekPlanoVal").textContent = state.mapekPlano;
+      document.getElementById("mapekLimiarVal").textContent = `${state.mapekLimiar} % (Desliga em ${desligaPct} %)`;
+      infoMapek.textContent = `${state.mapekPlano} • Limiar ${state.mapekLimiar}%`;
+    }
+
+    function updatePumpUI() {
+      pumpBadge.textContent = state.bombaLigada ? "LIGADA" : "DESLIGADA";
+      pumpBadge.classList.toggle("on", state.bombaLigada);
+      pumpDetail.textContent = `Modo: ${state.modo} • Tópico comando: ${TOPICO_CMD_BOMBA}`;
+      infoBomba.textContent = `${state.bombaLigada ? "LIGADA" : "DESLIGADA"} (${state.modo})`;
+      btnModo.textContent = `Modo: ${state.modo}`;
+      btnModo.classList.toggle("active", state.modo === "AUTO");
+    }
+
+    function updateApiPanels() {
+      const elClimaT = document.getElementById("apiClimaTemp");
+      const elClimaH = document.getElementById("apiClimaUmid");
+      const elClimaF = document.getElementById("apiClimaFonte");
+
+      const tShow = state.climaTemp !== null ? state.climaTemp : (state.temp !== null ? state.temp.toFixed(1) : "--.-");
+      const hShow = state.climaUmid !== null ? state.climaUmid : (state.air !== null ? state.air.toFixed(1) : "--.-");
+
+      elClimaT.textContent = `${tShow} °C`;
+      elClimaH.textContent = `${hShow} %`;
+      elClimaF.textContent = `Fonte: ${state.climaFonte}`;
+
+      document.getElementById("apiCulturaNome").textContent = state.culturaNome;
+      document.getElementById("apiCulturaAlvo").textContent = `${state.culturaAlvo} %`;
+      document.getElementById("apiCulturaFonte").textContent = `Fonte: ${state.culturaFonte}`;
+    }
+
+    function comutarCulturaTrefle(slug) {
+      state.culturaSlug = slug;
+      const opt = culturaSelect.options[culturaSelect.selectedIndex];
+      if (opt) {
+        const alvoNum = Number(opt.dataset.alvo || 45);
+        state.culturaNome = opt.dataset.nome || slug;
+        state.culturaAlvo = String(alvoNum);
+        state.culturaFonte = "Consultando Trefle / Fallback...";
+        state.mapekLimiar = Math.max(15, Math.min(65, alvoNum - 10));
+      }
+      updateApiPanels();
+      updateMapekUI();
+      publicarMQTT(TOPICO_CMD_CULTURA, slug);
+      infoHora.textContent = new Date().toLocaleTimeString("pt-BR");
+    }
+
+    function setGauge(ringEl, valEl, stateEl, rawNum, minVal, maxVal, textFormatted, colorVar, stateFn) {
+      if (Number.isNaN(rawNum)) return;
+      const clamped = Math.max(minVal, Math.min(maxVal, rawNum));
+      const ratio = (clamped - minVal) / (maxVal - minVal);
+      ringEl.style.strokeDashoffset = CIRC - ratio * CIRC;
+      ringEl.style.stroke = colorVar;
+      valEl.textContent = textFormatted;
+      if (stateEl && stateFn) {
+        stateEl.textContent = stateFn(clamped);
+      }
+    }
+
+    function updateSoloUI(val) {
+      state.solo = val;
+      setGauge(
+        document.getElementById("ringSolo"),
+        document.getElementById("valSolo"),
+        document.getElementById("stateSolo"),
+        val,
+        0,
+        100,
+        Math.round(val) + "%",
+        "var(--soil)",
+        (v) => (v < state.mapekLimiar ? "Abaixo do Limiar" : v < 70 ? "Umidade Moderada" : "Solo Úmido")
+      );
+    }
+
+    function updateTempUI(val) {
+      state.temp = val;
+      setGauge(
+        document.getElementById("ringTemp"),
+        document.getElementById("valTemp"),
+        document.getElementById("stateTemp"),
+        val,
+        0,
+        50,
+        val.toFixed(1) + " °C",
+        "var(--temp)",
+        (v) => (v >= 35 ? "Temperatura Alta" : v <= 18 ? "Temperatura Amena" : "Faixa Normal")
+      );
+      if (state.climaTemp === null) updateApiPanels();
+    }
+
+    function updateAirUI(val) {
+      state.air = val;
+      setGauge(
+        document.getElementById("ringAir"),
+        document.getElementById("valAir"),
+        document.getElementById("stateAir"),
+        val,
+        0,
+        100,
+        val.toFixed(1) + " %",
+        "var(--air)",
+        (v) => (v < 35 ? "Ar Seco" : v > 80 ? "Ar Úmido" : "Umidade Normal")
+      );
+      if (state.climaUmid === null) updateApiPanels();
+    }
+
+    function recordHistoryPoint(timeStr) {
+      state.history.push({
+        time: timeStr,
+        solo: state.solo,
+        temp: state.temp,
+        air: state.air
+      });
+      if (state.history.length > MAX_POINTS) {
+        state.history.shift();
+      }
+      drawChart();
+    }
+
+    const canvas = document.getElementById("historyChart");
+    const ctx = canvas.getContext("2d");
+
+    function resizeCanvas() {
+      const dpr = window.devicePixelRatio || 1;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      canvas.width = Math.round(rect.width * dpr);
+      canvas.height = Math.round(rect.height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawChart();
+    }
+
+    function drawSeries(seriesKey, color, pad) {
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      const plotW = w - pad.left - pad.right;
+      const plotH = h - pad.top - pad.bottom;
+
+      const pts = state.history
+        .map((pt, idx) => ({ idx, val: pt[seriesKey] }))
+        .filter((item) => typeof item.val === "number" && !Number.isNaN(item.val));
+
+      if (pts.length === 0) return;
+
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+
+      pts.forEach((p, i) => {
+        const denom = Math.max(1, MAX_POINTS - 1);
+        const offsetIndex = p.idx + (MAX_POINTS - state.history.length);
+        const x = pad.left + (offsetIndex / denom) * plotW;
+        const norm = Math.max(0, Math.min(1, p.val / 100));
+        const y = pad.top + plotH - norm * plotH;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+
+      ctx.stroke();
+
+      const last = pts[pts.length - 1];
+      const lastOffset = last.idx + (MAX_POINTS - state.history.length);
+      const lx = pad.left + (lastOffset / Math.max(1, MAX_POINTS - 1)) * plotW;
+      const lnorm = Math.max(0, Math.min(1, last.val / 100));
+      const ly = pad.top + plotH - lnorm * plotH;
+
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(lx, ly, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    function drawChart() {
+      const w = canvas.clientWidth;
+      const h = canvas.clientHeight;
+      if (!w || !h) return;
+
+      const pad = { top: 14, right: 16, bottom: 28, left: 42 };
+      const plotW = w - pad.left - pad.right;
+      const plotH = h - pad.top - pad.bottom;
+
+      const corSolo = getCssVar("--soil", "#38bdf8");
+      const corTemp = getCssVar("--temp", "#fb923c");
+      const corAir  = getCssVar("--air", "#22c55e");
+
+      ctx.clearRect(0, 0, w, h);
+
+      ctx.font = "11px ui-monospace, monospace";
+      ctx.fillStyle = "#94a3b8";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+
+      for (let tick = 0; tick <= 100; tick += 25) {
+        const y = pad.top + plotH - (tick / 100) * plotH;
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.12)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(pad.left, y);
+        ctx.lineTo(pad.left + plotW, y);
+        ctx.stroke();
+        ctx.fillText(String(tick), pad.left - 8, y);
+      }
+
+      if (state.history.length > 0) {
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        const first = state.history[0].time;
+        const last = state.history[state.history.length - 1].time;
+        ctx.fillText(first, pad.left + 28, pad.top + plotH + 8);
+        if (state.history.length > 1) {
+          ctx.fillText(last, pad.left + plotW - 28, pad.top + plotH + 8);
+        }
+      }
+
+      drawSeries("solo", corSolo, pad);
+      drawSeries("air", corAir, pad);
+      drawSeries("temp", corTemp, pad);
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+    resizeCanvas();
+
+    function encodeStr(str) {
+      const bytes = new TextEncoder().encode(str);
+      return [bytes.length >> 8, bytes.length & 0xff, ...bytes];
+    }
+
+    function encodeRemainingLength(len) {
+      const out = [];
+      do {
+        let b = len % 128;
+        len = Math.floor(len / 128);
+        if (len > 0) b |= 128;
+        out.push(b);
+      } while (len > 0);
+      return out;
+    }
+
+    function publicarMQTT(topic, message) {
+      if (!wsSocket || wsSocket.readyState !== WebSocket.OPEN || !mqttConectado) return;
+      const body = [...encodeStr(topic), ...new TextEncoder().encode(String(message))];
+      wsSocket.send(new Uint8Array([0x30, ...encodeRemainingLength(body.length), ...body]));
+    }
+
+    function enviarComandoBomba(cmd) {
+      publicarMQTT(TOPICO_CMD_BOMBA, cmd);
+      state.modo = "MANUAL";
+      state.bombaLigada = (cmd === "ON");
+      updatePumpUI();
+      infoHora.textContent = new Date().toLocaleTimeString("pt-BR");
+    }
+
+    function alternarModo() {
+      const proximoModo = state.modo === "AUTO" ? "MANUAL" : "AUTO";
+      publicarMQTT(TOPICO_CMD_MODO, proximoModo);
+      state.modo = proximoModo;
+      updatePumpUI();
+      infoHora.textContent = new Date().toLocaleTimeString("pt-BR");
+    }
+
+    function conectarMQTT() {
+      setConnectionUI(false, "Conectando...");
+      const ws = new WebSocket(BROKER_WS, "mqtt");
+      ws.binaryType = "arraybuffer";
+      wsSocket = ws;
+      let pingTimer = null;
+
+      ws.onopen = () => {
+        const clientId = "RegaDash_" + Math.random().toString(16).slice(2, 10);
+        const body = [
+          0x00, 0x04, 0x4d, 0x51, 0x54, 0x54,
+          0x04,
+          0x02,
+          0x00, 0x3c,
+          ...encodeStr(clientId)
+        ];
+        ws.send(new Uint8Array([0x10, ...encodeRemainingLength(body.length), ...body]));
+      };
+
+      ws.onmessage = (event) => {
+        const data = new Uint8Array(event.data);
+        const packetType = data[0] >> 4;
+
+        if (packetType === 2) {
+          setConnectionUI(true, "Conectado");
+          const subBody = [0x00, 0x01, ...encodeStr(TOPICO_SUB), 0x00];
+          ws.send(new Uint8Array([0x82, ...encodeRemainingLength(subBody.length), ...subBody]));
+
+          pingTimer = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(new Uint8Array([0xc0, 0x00]));
+            }
+          }, 30000);
+        } else if (packetType === 3) {
+          let idx = 1, mult = 1, remLen = 0, byte;
+          do {
+            byte = data[idx++];
+            remLen += (byte & 127) * mult;
+            mult *= 128;
+          } while ((byte & 128) !== 0);
+
+          const topicLen = (data[idx] << 8) | data[idx + 1];
+          idx += 2;
+          const topic = new TextDecoder().decode(data.slice(idx, idx + topicLen));
+          idx += topicLen;
+
+          if (((data[0] >> 1) & 0x03) > 0) idx += 2;
+
+          const payload = new TextDecoder().decode(data.slice(idx)).trim();
+          const nowStr = new Date().toLocaleTimeString("pt-BR");
+
+          let sensorUpdated = false;
+
+          if (topic === "brandon/sensor/umidade") {
+            const num = Number(payload);
+            if (!Number.isNaN(num)) {
+              updateSoloUI(num);
+              sensorUpdated = true;
+            }
+          } else if (topic === "brandon/sensor/temp_ar") {
+            const num = Number(payload);
+            if (!Number.isNaN(num)) {
+              updateTempUI(num);
+              sensorUpdated = true;
+            }
+          } else if (topic === "brandon/sensor/umid_ar") {
+            const num = Number(payload);
+            if (!Number.isNaN(num)) {
+              updateAirUI(num);
+              sensorUpdated = true;
+            }
+          } else if (topic === "brandon/sensor/bruto") {
+            state.bruto = payload;
+            infoBruto.textContent = payload;
+            infoHora.textContent = nowStr;
+          } else if (topic === "brandon/atuador/bomba/estado") {
+            state.bombaLigada = (payload.toUpperCase() === "ON" || payload === "1");
+            updatePumpUI();
+            infoHora.textContent = nowStr;
+          } else if (topic === "brandon/atuador/modo/estado") {
+            const m = payload.toUpperCase();
+            if (m === "AUTO" || m === "MANUAL") {
+              state.modo = m;
+              updatePumpUI();
+              infoHora.textContent = nowStr;
+            }
+          } else if (topic === "brandon/externo/clima_temp") {
+            state.climaTemp = payload;
+            updateApiPanels();
+            infoHora.textContent = nowStr;
+          } else if (topic === "brandon/externo/clima_umid") {
+            state.climaUmid = payload;
+            updateApiPanels();
+            infoHora.textContent = nowStr;
+          } else if (topic === "brandon/externo/clima_fonte") {
+            state.climaFonte = payload;
+            updateApiPanels();
+          } else if (topic === "brandon/cultura/nome") {
+            state.culturaNome = payload;
+            updateApiPanels();
+          } else if (topic === "brandon/cultura/alvo_umidade") {
+            state.culturaAlvo = payload;
+            updateApiPanels();
+          } else if (topic === "brandon/cultura/fonte") {
+            state.culturaFonte = payload;
+            updateApiPanels();
+          } else if (topic === "brandon/mapek/fase") {
+            state.mapekFase = payload.toUpperCase();
+            updateMapekUI();
+          } else if (topic === "brandon/mapek/plano") {
+            state.mapekPlano = payload.toUpperCase();
+            updateMapekUI();
+            infoHora.textContent = nowStr;
+          } else if (topic === "brandon/mapek/limiar_ligar") {
+            const num = Number(payload);
+            if (!Number.isNaN(num)) {
+              state.mapekLimiar = num;
+              updateMapekUI();
+              if (state.solo !== null) updateSoloUI(state.solo);
+            }
+          }
+
+          if (sensorUpdated) {
+            infoHora.textContent = nowStr;
+            recordHistoryPoint(nowStr);
+          }
+        }
+      };
+
+      ws.onclose = () => {
+        if (pingTimer) clearInterval(pingTimer);
+        setConnectionUI(false, "Reconectando...");
+        setTimeout(conectarMQTT, 3000);
+      };
+
+      ws.onerror = () => ws.close();
+    }
+
+    updatePumpUI();
+    updateApiPanels();
+    updateMapekUI();
+    conectarMQTT();
+  </script>
+</body>
+</html>
